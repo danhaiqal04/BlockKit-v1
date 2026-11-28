@@ -1,0 +1,173 @@
+import { expect, test, type Page } from '@playwright/test'
+import { candidateStorageKey } from '../src/production'
+
+async function stageNext(page:Page,label:string) {
+  await page.getByRole('button',{name:`Next · ${label}`,exact:true}).click()
+}
+
+async function startEvidence(page:Page) {
+  await page.goto('/?page=6')
+  await page.getByLabel('Submitting participant').selectOption('Slaughter House')
+  await page.getByRole('button',{name:'Select Batch 2411'}).focus()
+  await page.keyboard.press('Enter')
+  await stageNext(page,'Collect evidence')
+}
+
+async function submitExample(page:Page) {
+  await page.getByRole('button',{name:'Collect and hash evidence'}).click()
+  await expect(page.locator('#scene-readout')).toContainText('Evidence fingerprint recorded')
+  await stageNext(page,'Draft transaction')
+  await page.getByRole('button',{name:'Create unsigned transaction'}).click()
+  await expect(page.locator('.inspect-body')).toContainText('Unsigned')
+  await stageNext(page,'Sign')
+  await page.getByRole('button',{name:'Sign transaction (simulated)'}).click()
+  await expect(page.locator('#scene-readout')).toContainText('Signed (simulated)')
+  await stageNext(page,'Submit')
+  await page.getByRole('button',{name:'Submit to pending tray'}).click()
+  await stageNext(page,'Validate')
+  await page.getByRole('button',{name:'Run validation'}).click()
+}
+
+test('Page 06 opens from the library and selects the classroom batch for an eligible participant',async ({page})=>{
+  await page.goto('/?page=5')
+  await page.getByRole('link',{name:/06 Transaction & smart contract/i}).click()
+  await expect(page.getByRole('heading',{name:'Transaction & Smart Contract'})).toBeVisible()
+  await expect(page.locator('nav [aria-current=page]')).toHaveText('06Transaction & smart contract')
+  const timeline=page.getByRole('region',{name:'Lesson timeline'})
+  await expect(timeline.locator('ol button')).toHaveCount(7)
+  await expect(timeline.locator('ol button:disabled')).toHaveCount(6)
+  await expect(timeline.getByRole('button',{name:'Next step'})).toBeDisabled()
+
+  const inspector=page.getByRole('complementary',{name:'Step details'})
+  const participant=page.getByLabel('Submitting participant')
+  const tag=page.getByRole('button',{name:'Select Batch 2411'})
+  await expect(page.locator('.kit-diagram')).toBeVisible()
+  await participant.selectOption('Supplier')
+  await expect(inspector.getByRole('status')).toContainText('Participant cannot submit')
+  await participant.selectOption('Slaughter House')
+  await expect(inspector.getByRole('status')).toContainText('Select the Supplier')
+  await expect(tag.locator('[data-supply-actor=farm]')).toBeVisible()
+  await expect(page.getByRole('region',{name:'Batch ID tag',exact:true})).toContainText('Batch 2411 · 100 chickens')
+
+  await tag.focus()
+  await page.keyboard.press('Enter')
+  const record=page.getByRole('complementary',{name:'Selected component'})
+  await expect(record.getByRole('heading',{name:'Batch 2411'})).toBeFocused()
+  await expect(record.getByText('100 chickens',{exact:true})).toBeVisible()
+  await expect(record.getByText('Receipt 1042',{exact:true})).toBeVisible()
+  await expect(record.getByRole('status')).toContainText('Selection ready')
+  await expect(page.getByRole('region',{name:'Batch ID tag',exact:true})).toContainText('Selected for this production record.')
+  await expect(timeline.getByRole('button',{name:'Next step'})).toBeEnabled()
+  await expect(tag).toHaveAttribute('aria-pressed','true')
+  await participant.selectOption('Distributor')
+  await expect(record.getByRole('status')).toContainText('Participant cannot submit')
+  await expect(tag).toHaveAttribute('aria-pressed','true')
+  await expect(timeline.getByRole('button',{name:'Next step'})).toBeDisabled()
+  await page.getByRole('button',{name:'Return to step details'}).click()
+  await expect(tag).toBeFocused()
+
+  await timeline.getByRole('button',{name:'Reset lesson'}).click()
+  await expect(participant).toHaveValue('')
+  await expect(tag).toHaveAttribute('aria-pressed','false')
+  await expect(inspector.getByRole('status')).toContainText('Selection incomplete')
+  await page.goBack()
+  await expect(page.getByRole('heading',{name:'The POH BlocKit'})).toBeVisible()
+})
+
+test('Page 06 keeps the illustrated frame and supports touch selection with reduced motion',async ({browser,baseURL})=>{
+  const phone=await browser.newContext({baseURL,viewport:{width:320,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'})
+  try {
+    const page=await phone.newPage()
+    await page.goto('/?page=6')
+    const canvas=page.locator('.kit-diagram')
+    const tag=page.getByRole('button',{name:'Select Batch 2411'})
+    await expect(canvas).toBeVisible()
+    const before=await canvas.boundingBox()
+    await page.getByLabel('Submitting participant').selectOption('Slaughter House')
+    await tag.tap()
+    await expect(page.getByRole('complementary',{name:'Selected component'}).getByRole('status')).toContainText('Selection ready')
+    const after=await canvas.boundingBox()
+    const card=await page.getByRole('region',{name:'Batch ID tag',exact:true}).boundingBox()
+    expect(after?.width).toBe(before?.width)
+    expect(after?.height).toBe(before?.height)
+    expect(card!.y).toBeGreaterThanOrEqual(after!.y+after!.height)
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(320)
+  } finally {
+    await phone.close()
+  }
+})
+
+test('Page 06 illustrated batch selection works when WebGL is unavailable',async ({page})=>{
+  await page.addInitScript(()=>{
+    const get=HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext=function(type:string,...args:unknown[]) {
+      return type.includes('webgl') ? null : Reflect.apply(get,this,[type,...args])
+    } as typeof get
+  })
+  await page.goto('/?page=6')
+  await expect(page.locator('.kit-diagram')).toBeVisible()
+  await expect(page.locator('canvas')).toHaveCount(0)
+  await page.getByLabel('Submitting participant').selectOption('Slaughter House')
+  await page.getByRole('button',{name:'Select Batch 2411'}).click()
+  await expect(page.getByRole('complementary',{name:'Selected component'}).getByRole('status')).toContainText('Selection ready')
+})
+
+test('Page 06 reveals all ten pieces and prepares an eligible production candidate',async ({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.setViewportSize({width:1534,height:737})
+  await startEvidence(page)
+  const diagram=page.locator('.kit-diagram')
+  const before=await diagram.boundingBox()
+  await expect(diagram.locator('[data-piece=M03]')).toBeVisible()
+  await expect(diagram.locator('[data-from=M01][data-to=M11] .kit-link-label')).toHaveText('Batch ID')
+  await expect(diagram.locator('[data-piece=M09]')).toHaveCount(0)
+  await submitExample(page)
+  const scene=page.getByRole('region',{name:'Transaction flow'})
+  const card=scene.getByRole('region',{name:'Contract checks',exact:true})
+  await expect(card).toBeVisible()
+  const sceneFit=await scene.evaluate(panel=>{
+    const surface=panel.querySelector('.kit-surface')!.getBoundingClientRect()
+    const card=panel.querySelector('.kit-step-card')!.getBoundingClientRect()
+    return panel.scrollHeight===panel.clientHeight && card.top>=surface.top && card.bottom<=surface.bottom
+  })
+  expect(sceneFit).toBe(true)
+  await expect(page.locator('.finding')).toContainText('Eligible')
+  await expect(page.getByLabel('Contract module').locator('option')).toHaveCount(7)
+  await page.getByLabel('Contract module').selectOption('SC04')
+  await expect(page.locator('.inspect-body')).toContainText('This transaction runs SC03 Production')
+  await page.getByLabel('Contract module').selectOption('SC03')
+  await expect(page.getByText(/Traditional inspection report/)).toBeVisible()
+  await page.getByText('Ten protocol rules',{exact:true}).click()
+  await expect(page.locator('.inspect-body .inspector-disclosure .transaction-checks li')).toHaveCount(10)
+  await stageNext(page,'Form candidate')
+  await expect(diagram.locator('.kit-node')).toHaveCount(10)
+  await page.getByRole('button',{name:'Prepare candidate'}).click()
+  await expect(page.locator('#scene-readout')).toContainText('Ready for PBFT')
+  await expect(page.getByRole('region',{name:'Candidate block',exact:true})).toContainText('Block 04 · Ready for PBFT')
+  await expect(page.getByRole('link',{name:'Open PBFT consensus'})).toHaveAttribute('href','?page=7')
+  await expect(page.locator('.record-fields code')).toHaveText([/^[0-9a-f]{64}$/, /^[0-9a-f]{64}$/])
+  await page.getByText('Proposal and commitment rules',{exact:true}).click()
+  await expect(page.locator('.transaction-checks')).toContainText('CR10')
+  await expect(page.locator('.transaction-checks li').last()).toContainText('Later')
+  expect(await page.evaluate(key=>sessionStorage.getItem(key),candidateStorageKey)).toContain('"digest"')
+  const after=await diagram.boundingBox()
+  expect(after?.width).toBe(before?.width)
+  expect(after?.height).toBe(before?.height)
+  await page.getByRole('button',{name:/02 Collect evidence/}).click()
+  await page.getByLabel('Evidence example').selectOption('changed')
+  await expect(page.getByRole('button',{name:/07 Form candidate/})).toBeDisabled()
+  expect(await page.evaluate(key=>sessionStorage.getItem(key),candidateStorageKey)).toBeNull()
+})
+
+test('Page 06 withholds the candidate when evidence is unavailable',async ({page})=>{
+  await startEvidence(page)
+  await page.getByLabel('Evidence method').selectOption('modern')
+  await page.getByLabel('Evidence example').selectOption('unavailable')
+  await submitExample(page)
+  await expect(page.locator('.finding')).toContainText('Held for review')
+  await stageNext(page,'Form candidate')
+  await expect(page.locator('.finding')).toContainText('Candidate withheld')
+  await expect(page.getByRole('region',{name:'Candidate block',exact:true})).toContainText('Candidate withheld')
+  await expect(page.locator('[data-piece=M09]')).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'Prepare candidate'})).toHaveCount(0)
+})

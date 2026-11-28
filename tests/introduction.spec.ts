@@ -1,0 +1,162 @@
+import { createHash } from 'node:crypto'
+import { expect, test, type Page } from '@playwright/test'
+import { STEP_MS } from '../src/useLessonPlayer'
+
+const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
+const board=(page:Page)=>page.locator('.kit-diagram')
+
+test('the redesigned introduction uses the shared illustrated board and follows the three actors',async ({page})=>{
+  await page.goto('/?page=1')
+  await expect(page.getByRole('heading',{name:'Introduction',exact:true})).toBeVisible()
+  await expect(board(page)).toHaveAccessibleName('Follow one batch')
+  await expect(page.locator('canvas')).toHaveCount(0)
+  await expect(board(page).locator('.foundation-route[data-kind=goods]')).toHaveCount(2)
+  for (const actor of ['Supplier','Slaughter House','Distributor']) {
+    const label=button(page,'Inspect '+actor)
+    await label.press('Enter')
+    await expect(page.getByRole('heading',{name:actor,exact:true})).toBeFocused()
+    await button(page,'Return to step details').click()
+    await expect(label).toBeFocused()
+  }
+  await expect(page.locator('.inspect-body')).toContainText('cattle or goats')
+  await button(page,'05 Limits').click()
+  await expect(page.locator('.kit-step-actions')).toContainText('Validator peers agree on which records to save and in what order.')
+  await page.getByRole('complementary').getByRole('link',{name:'Open the supply chain'}).click()
+  await expect(page.getByRole('heading',{name:'Halal Poultry Supply Chain',exact:true})).toBeVisible()
+})
+
+test('hover highlights the artwork while clicks keep the tabletop clear and keyboard focus marks the nameplate',async ({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.goto('/?page=1')
+  const scene=board(page)
+  const supplier=button(page,'Inspect Supplier')
+  const zoom=page.getByRole('group',{name:'Diagram controls'})
+  const label=supplier.locator('.kit-node-label rect')
+  const name=supplier.locator('.kit-node-label text').first()
+  const art=supplier.locator('.kit-art')
+  const hit=supplier.locator('.kit-node-hit')
+  const labelStroke=await label.evaluate(node=>getComputedStyle(node).stroke)
+
+  await scene.click({position:{x:24,y:24}})
+  await expect(scene).toHaveCSS('outline-style','none')
+  await expect(zoom).toHaveCSS('outline-style','none')
+  await expect(zoom.getByRole('button',{name:'Zoom in'})).toHaveCSS('-webkit-tap-highlight-color','rgba(0, 0, 0, 0)')
+  await expect(art).toHaveCSS('filter','none')
+  const artBounds=await art.boundingBox()
+  await art.hover()
+  await expect(art).toHaveCSS('filter',/^drop-shadow\(/)
+  await expect(name).toHaveCSS('text-decoration-line','none')
+  expect(await art.boundingBox()).toEqual(artBounds)
+  await expect(supplier).toHaveAttribute('aria-pressed','false')
+  await expect(hit).toHaveCSS('fill','rgba(0, 0, 0, 0)')
+  await supplier.click()
+  await expect(page.getByRole('heading',{name:'Supplier',exact:true})).toBeFocused()
+  await expect(supplier).toHaveAttribute('aria-pressed','true')
+  await expect(hit).toHaveCSS('fill','rgba(0, 0, 0, 0)')
+  await expect(label).toHaveCSS('stroke',labelStroke)
+  await scene.hover({position:{x:24,y:24}})
+  await expect(art).toHaveCSS('filter','none')
+  await expect(supplier).toHaveAttribute('aria-pressed','true')
+  await button(page,'Return to step details').click()
+  await expect(supplier).toBeFocused()
+  await expect(label).toHaveCSS('stroke',labelStroke)
+
+  await page.keyboard.press('Shift+Tab')
+  await expect(scene).toBeFocused()
+  await expect(scene).toHaveCSS('outline-style','none')
+  await expect(zoom).toHaveCSS('outline-style','solid')
+  await page.keyboard.press('Tab')
+  await expect(supplier).toBeFocused()
+  await expect(label).toHaveCSS('stroke-width','2px')
+  await expect(hit).toHaveCSS('fill','rgba(0, 0, 0, 0)')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('heading',{name:'Supplier',exact:true})).toBeFocused()
+})
+
+test('Page 01 compares the credential and real receipt hashes and resets both examples',async ({page})=>{
+  await page.goto('/?page=1')
+  await button(page,'02 Risks').click()
+  await button(page,'Inspect Facility certificate').press('Space')
+  await expect(page.getByText('Issuer check failed',{exact:true})).toBeVisible()
+  await page.getByRole('combobox',{name:'Credential example'}).selectOption('registered')
+  await expect(page.getByText('Matches classroom registry',{exact:true})).toBeVisible()
+  await button(page,'Inspect Intake receipt').click()
+  await button(page,'Compare SHA-256').click()
+  const result=page.locator('.finding')
+  await expect(result).toContainText('Fingerprint mismatch')
+  await expect(result).toBeFocused()
+  const expected=createHash('sha256').update('{"batch":"Batch 2411","count":100,"id":"Receipt 1042","receiver":"Slaughter House"}').digest('hex')
+  await expect(result.locator('code').first()).toHaveText(expected)
+  await page.getByRole('combobox',{name:'Receipt copy'}).selectOption('original')
+  await button(page,'Compare SHA-256').click()
+  await expect(result).toContainText('Fingerprint matches')
+  await expect(result.locator('code').last()).toHaveText(expected)
+  await button(page,'Reset lesson').click()
+  await expect(board(page)).toHaveAttribute('data-step','1')
+  await button(page,'02 Risks').click()
+  await button(page,'Inspect Facility certificate').click()
+  await expect(page.getByRole('combobox',{name:'Credential example'})).toHaveValue('copied')
+})
+
+test('unavailable browser hashing leaves the receipt comparison unverified',async ({page})=>{
+  await page.addInitScript(()=>Object.defineProperty(window.crypto,'subtle',{value:undefined}))
+  await page.goto('/?page=1')
+  await button(page,'02 Risks').click()
+  await button(page,'Inspect Intake receipt').click()
+  await button(page,'Compare SHA-256').click()
+  await expect(page.locator('.finding')).toContainText('SHA-256 unavailable')
+  await expect(page.locator('.finding code')).toHaveCount(0)
+})
+
+test('Page 01 custody comparison changes the illustrated link and reports the visible evidence',async ({page})=>{
+  await page.goto('/?page=1')
+  await button(page,'03 Custody gap').click()
+  await expect(board(page).locator('[data-kind=gap]')).toHaveCount(1)
+  await expect(page.locator('.finding')).toContainText('Handover unconfirmed')
+  await page.getByRole('combobox',{name:'Custody history'}).selectOption('linked')
+  await expect(board(page).locator('[data-kind=gap]')).toHaveCount(0)
+  await expect(board(page).locator('[data-kind=record]')).toHaveCount(1)
+  await expect(page.locator('.finding')).toContainText('Handover linked')
+  expect(await page.evaluate(()=>sessionStorage.length)).toBe(0)
+})
+
+test('the batch and certificate use separate clear approaches to the receipt',async ({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.goto('/?page=1')
+  for (const width of [1440,390]) {
+    await page.setViewportSize({width,height:900})
+    await button(page,'04 Link records').click()
+    const result=await board(page).evaluate(svg=>{
+      const obstacles=[...svg.querySelectorAll('[data-foundation-piece=certificate] .kit-art,.kit-node-label rect')].map(node=>node.getBoundingClientRect())
+      const lines=[...svg.querySelectorAll<SVGPathElement>('.foundation-route path[marker-end]')]
+      const ends=lines.map(line=>line.getPointAtLength(line.getTotalLength()))
+      return {separate:Math.hypot(ends[0].x-ends[1].x,ends[0].y-ends[1].y)>12,clear:lines.every(line=>{
+        const matrix=line.getScreenCTM()!
+        const length=line.getTotalLength()
+        return Array.from({length:61},(_,i)=>line.getPointAtLength(length*i/60).matrixTransform(matrix)).every(point=>
+          obstacles.every(box=>point.x<=box.left || point.x>=box.right || point.y<=box.top || point.y>=box.bottom))
+      })}
+    })
+    expect(result,`Connector clearance at ${width}px`).toEqual({separate:true,clear:true})
+  }
+})
+
+test('the redesigned timeline plays, pauses, replays and supports reduced motion',async ({page})=>{
+  await page.clock.install()
+  await page.goto('/?page=1')
+  await button(page,'Play lesson').click()
+  await expect(board(page).locator('animateMotion')).toHaveCount(2)
+  await page.clock.runFor(STEP_MS+100)
+  await expect(board(page)).toHaveAttribute('data-step','2')
+  await button(page,'Pause lesson').click()
+  await page.clock.runFor(STEP_MS+100)
+  await expect(board(page)).toHaveAttribute('data-step','2')
+  await button(page,'01 The route').click()
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await button(page,'Replay current step').click()
+  await expect(board(page).locator('animateMotion')).toHaveCount(0)
+  await page.clock.runFor(STEP_MS+100)
+  await expect(board(page)).toHaveAttribute('data-step','1')
+  await expect(button(page,'Play lesson')).toBeVisible()
+})
+
